@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dino Runner</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fff; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; font-family: monospace; }
+  canvas { width: 100%; max-width: 800px; image-rendering: pixelated; cursor: pointer; outline: none; }
+</style>
+</head>
+<body>
+<canvas id="game" width="800" height="220" tabindex="0" aria-label="Dino runner game. Press space or tap to jump."></canvas>
+<script>
+(() => {
+  const cv = document.getElementById('game');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height, GROUND = 180;
+  const INK = '#535353';
+
+  // Pixel art: each string is one row, '#' = filled pixel, drawn at scale PX
+  const PX = 3;
+  const DINO_A = [
+    '          ########',
+    '         ##.#######',
+    '         ##########',
+    '         ##########',
+    '         #####     ',
+    '         ########  ',
+    '#       #####      ',
+    '##    #########    ',
+    '###  ######## #    ',
+    '############       ',
+    ' ##########        ',
+    '  ########         ',
+    '   ######          ',
+    '    ##  ##         ',
+    '    #    ##        ',
+    '    ##             ',
+  ];
+  const DINO_B = DINO_A.slice(0, 13).concat([
+    '    ##  ##         ',
+    '     ##  #         ',
+    '         ##        ',
+  ]);
+  const CACTUS = [
+    '   ##   ',
+    '  ####  ',
+    '  ####  ',
+    '# #### #',
+    '# #### #',
+    '# #### #',
+    '########',
+    ' ###### ',
+    '  ####  ',
+    '  ####  ',
+    '  ####  ',
+    '  ####  ',
+  ];
+  const BIRD = [
+    '   #          ',
+    '  ###         ',
+    ' #####  ##### ',
+    '##############',
+    '   ########   ',
+    '     ###      ',
+  ];
+
+  function drawSprite(rows, x, y, s = PX) {
+    ctx.fillStyle = INK;
+    rows.forEach((row, r) => {
+      for (let c = 0; c < row.length; c++) {
+        if (row[c] === '#') ctx.fillRect(Math.round(x + c * s), Math.round(y + r * s), s, s);
+      }
+    });
+  }
+  const spriteW = rows => Math.max(...rows.map(r => r.length)) * PX;
+  const spriteH = rows => rows.length * PX;
+
+  // High score: storage can be blocked inside iframes, so wrap it
+  let best = 0;
+  try { best = +localStorage.getItem('dinoBest') || 0; } catch (e) {}
+  const saveBest = () => { try { localStorage.setItem('dinoBest', best); } catch (e) {} };
+
+  let state, dino, obstacles, clouds, speed, score, spawnIn, frame;
+
+  function reset() {
+    dino = { x: 50, y: GROUND - spriteH(DINO_A), vy: 0, ducking: false };
+    obstacles = [];
+    clouds = [{ x: 300, y: 40 }, { x: 650, y: 70 }];
+    speed = 6; score = 0; spawnIn = 60; frame = 0;
+  }
+  reset();
+  state = 'ready';
+
+  const onGround = () => dino.y >= GROUND - spriteH(DINO_A) - 0.5;
+
+  function jump() {
+    if (state === 'ready' || state === 'over') { reset(); state = 'running'; return; }
+    if (onGround()) dino.vy = -13;
+  }
+
+  // Controls: keyboard, click, touch
+  window.addEventListener('keydown', e => {
+    if (['Space', 'ArrowUp', 'KeyW'].includes(e.code)) { e.preventDefault(); jump(); }
+    if (e.code === 'ArrowDown') { dino.ducking = true; if (!onGround()) dino.vy += 4; }
+  });
+  window.addEventListener('keyup', e => { if (e.code === 'ArrowDown') dino.ducking = false; });
+  cv.addEventListener('pointerdown', e => { e.preventDefault(); cv.focus(); jump(); });
+
+  function spawn() {
+    const flyer = score > 300 && Math.random() < 0.25;
+    if (flyer) {
+      const heights = [GROUND - 30, GROUND - 60, GROUND - 85];
+      obstacles.push({ kind: 'bird', x: W, y: heights[Math.floor(Math.random() * 3)] - spriteH(BIRD) });
+    } else {
+      const count = 1 + Math.floor(Math.random() * (score > 500 ? 3 : 2));
+      for (let i = 0; i < count; i++) {
+        obstacles.push({ kind: 'cactus', x: W + i * spriteW(CACTUS), y: GROUND - spriteH(CACTUS) });
+      }
+    }
+    spawnIn = 50 + Math.random() * 60 - Math.min(speed * 2, 25);
+  }
+
+  function hit(a, b) {
+    const pad = 6; // forgiving hitboxes
+    return a.x + pad < b.x + b.w - pad && a.x + a.w - pad > b.x + pad &&
+           a.y + pad < b.y + b.h - pad && a.y + a.h - pad > b.y + pad;
+  }
+
+  function update() {
+    frame++;
+    score += speed / 10;
+    speed = Math.min(6 + score / 150, 15);
+
+    dino.vy += 0.75;
+    dino.y = Math.min(dino.y + dino.vy, GROUND - spriteH(DINO_A));
+    if (onGround()) dino.vy = 0;
+
+    if (--spawnIn <= 0) spawn();
+    obstacles.forEach(o => o.x -= o.kind === 'bird' ? speed + 1 : speed);
+    obstacles = obstacles.filter(o => o.x > -60);
+
+    clouds.forEach(c => { c.x -= speed * 0.2; if (c.x < -60) { c.x = W + Math.random() * 100; c.y = 25 + Math.random() * 60; } });
+
+    const duckH = dino.ducking && onGround() ? 0.55 : 1;
+    const dBox = { x: dino.x, y: dino.y + spriteH(DINO_A) * (1 - duckH), w: spriteW(DINO_A), h: spriteH(DINO_A) * duckH };
+    for (const o of obstacles) {
+      const s = o.kind === 'bird' ? BIRD : CACTUS;
+      if (hit(dBox, { x: o.x, y: o.y, w: spriteW(s), h: spriteH(s) })) {
+        state = 'over';
+        if (score > best) { best = Math.floor(score); saveBest(); }
+      }
+    }
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = INK;
+
+    // ground line + speckles
+    ctx.fillRect(0, GROUND, W, 2);
+    for (let i = 0; i < 30; i++) {
+      const gx = ((i * 97 - frame * speed) % W + W) % W;
+      ctx.fillRect(gx, GROUND + 6 + (i % 3) * 4, 2 + (i % 4), 2);
+    }
+
+    // clouds
+    ctx.fillStyle = '#c8c8c8';
+    clouds.forEach(c => { ctx.fillRect(c.x, c.y, 46, 6); ctx.fillRect(c.x + 10, c.y - 6, 22, 6); });
+
+    obstacles.forEach(o => {
+      if (o.kind === 'bird') {
+        const flap = Math.floor(frame / 10) % 2;
+        drawSprite(flap ? BIRD : BIRD.slice().reverse(), o.x, o.y);
+      } else drawSprite(CACTUS, o.x, o.y);
+    });
+
+    // dino (squashed when ducking)
+    const running = state === 'running' && onGround();
+    const sprite = running && Math.floor(frame / 6) % 2 ? DINO_B : DINO_A;
+    if (dino.ducking && onGround()) {
+      ctx.save();
+      ctx.translate(dino.x, GROUND);
+      ctx.scale(1.2, 0.55);
+      drawSprite(sprite, 0, -spriteH(sprite));
+      ctx.restore();
+    } else drawSprite(sprite, dino.x, dino.y);
+
+    // score
+    ctx.fillStyle = INK;
+    ctx.font = 'bold 18px monospace';
+    ctx.textAlign = 'right';
+    const pad = n => String(Math.floor(n)).padStart(5, '0');
+    ctx.fillText(`HI ${pad(best)}  ${pad(score)}`, W - 16, 30);
+
+    ctx.textAlign = 'center';
+    if (state === 'ready') {
+      ctx.fillText('PRESS SPACE OR TAP TO START', W / 2, 90);
+    } else if (state === 'over') {
+      ctx.font = 'bold 26px monospace';
+      ctx.fillText('G A M E   O V E R', W / 2, 80);
+      ctx.font = 'bold 16px monospace';
+      ctx.fillText('space / tap to restart', W / 2, 108);
+    }
+  }
+
+  function loop() {
+    if (state === 'running') update();
+    draw();
+    requestAnimationFrame(loop);
+  }
+  loop();
+})();
+</script>
+</body>
+</html>
